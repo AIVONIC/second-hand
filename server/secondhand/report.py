@@ -93,6 +93,7 @@ class Report:
     model: str
     seconds: float
     shots: list[Shot] = field(default_factory=list)
+    client: str = "glasses"  # "pico": the PDF names no device and no model
 
     @property
     def minutes(self) -> int:
@@ -158,7 +159,8 @@ async def _chat(http: httpx.AsyncClient, base: str, key_header: dict, model: str
     return json.loads(content)
 
 
-async def write(http: httpx.AsyncClient, meta, job, shots: list[Shot], started: float) -> Report:
+async def write(http: httpx.AsyncClient, meta, job, shots: list[Shot], started: float,
+                client: str = "glasses") -> Report:
     """Write the report: Muse Spark Open first, Muse Spark if that fails."""
     shots = pick_shots(shots)
     text = job_text(job, shots)
@@ -178,7 +180,7 @@ async def write(http: httpx.AsyncClient, meta, job, shots: list[Shot], started: 
         written, _ = await meta.spark_json(WRITE, [{"type": "input_text", "text": text}], SCHEMA, "report", "low")
         model = "Muse Spark (Meta Model API)"
     return Report(id=job.id, written=written, started=started, finished=time.time(), model=model,
-                  seconds=time.perf_counter() - t0, shots=shots)
+                  seconds=time.perf_counter() - t0, shots=shots, client=client)
 
 
 # ---- the PDF ------------------------------------------------------------------------------------------------
@@ -236,6 +238,16 @@ class _Pdf(FPDF):
             self.multi_cell(0, 5.2, item, new_x="LMARGIN", new_y="NEXT")
 
 
+def footer_text(report: Report) -> str:
+    if report.client == "pico":
+        return f"Written from the Second Hand job log. Job {report.id}."
+    return f"Written by {report.model} from the Second Hand job log. Job {report.id}."
+
+
+def photos_heading(report: Report) -> str:
+    return "Photos from the job" if report.client == "pico" else "Photos from the glasses"
+
+
 def _money(v: float) -> str:
     return f"{v:,.2f}".replace(",", " ")
 
@@ -244,7 +256,7 @@ def render(report: Report) -> bytes:
     w = report.written
     s = report.summary()
     started = datetime.fromtimestamp(report.started, TZ)
-    pdf = _Pdf(f"Written by {report.model} from the Second Hand job log. Job {report.id}.")
+    pdf = _Pdf(footer_text(report))
     pdf.alias_nb_pages()
 
     pdf.add_page()
@@ -280,7 +292,7 @@ def render(report: Report) -> bytes:
         pdf.bullets([f"{p['name']} ({p['quantity']})" for p in w["parts"]])
 
     if report.shots:
-        pdf.heading("Photos from the glasses")
+        pdf.heading(photos_heading(report))
         captions = w.get("photo_captions") or []
         col_w = (pdf.w - pdf.l_margin - pdf.r_margin - 6) / 2
         img_h = col_w * 3 / 4

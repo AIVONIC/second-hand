@@ -17,6 +17,9 @@ Server -> phone
 Phone -> server, also
   {"type":"finish"}                               write the report now (the same as saying "job done")
 
+A client that is not the glasses app connects with ?client=pico: the agent is then told nothing about the device
+and the PDF names neither a device nor a model. Without it nothing changes; any other value is refused (1003).
+
 The key to Meta's API stays here. The phone proves itself with a device token from the environment
 (SECONDHAND_DEVICE_TOKEN); with no token configured the server admits nobody."""
 
@@ -35,7 +38,7 @@ from fastapi import FastAPI, Header, HTTPException, WebSocket, WebSocketDisconne
 from fastapi.responses import FileResponse
 
 from secondhand import report
-from secondhand.agent import Job, answer, locate
+from secondhand.agent import CLIENTS, Job, answer, locate, system_for
 from secondhand.asr import Ear
 from secondhand.config import setting
 from secondhand.meta import Meta
@@ -69,9 +72,11 @@ async def report_pdf(job_id: str, authorization: str | None = Header(default=Non
 
 
 class Session:
-    def __init__(self, ws: WebSocket, audio: str) -> None:
+    def __init__(self, ws: WebSocket, audio: str, client: str = "glasses") -> None:
         self.ws = ws
         self.audio = audio
+        self.client = client
+        self.system = system_for(client)
         self.meta = Meta()
         self.http = httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=10.0))
         self.job = Job(id=uuid.uuid4().hex[:8])
@@ -93,7 +98,7 @@ class Session:
             while (self.photo is None or self.photo[3] < self.asked_at) and time.monotonic() < deadline:
                 await asyncio.sleep(0.05)
             photo = self.photo
-            t = await answer(self.meta, self.job, heard, photo[0] if photo else None)
+            t = await answer(self.meta, self.job, heard, photo[0] if photo else None, self.system)
             log.info("job %s heard=%r say=%r stop=%r point=%r think=%.1fs", self.job.id, heard, t.say, t.stop,
                      t.point_at, t.think_s)
             await self.send({"type": "answer", **{k: v for k, v in t.__dict__.items()}})
@@ -118,7 +123,7 @@ class Session:
         if self.last_shot and (not shots or shots[-1].jpeg is not self.last_shot[0]):
             shots.append(report.Shot(self.last_shot[0], self.last_shot[1], "End of the job"))
         try:
-            r = await report.write(self.http, self.meta, self.job, shots, self.started)
+            r = await report.write(self.http, self.meta, self.job, shots, self.started, self.client)
             pdf = await asyncio.to_thread(report.render, r)
             await asyncio.to_thread(report.save, r, pdf)
         except Exception as e:  # the phone must hear about it: a silent failure looks like a slow model
@@ -170,12 +175,16 @@ async def session(ws: WebSocket) -> None:
     if audio not in FORMATS:
         await ws.close(code=1003)
         return
+    client = ws.query_params.get("client", "glasses")
+    if client not in CLIENTS:  # a misspelt client must not quietly get the glasses wording
+        await ws.close(code=1003)
+        return
     await ws.accept()
-    s = Session(ws, audio)
+    s = Session(ws, audio, client)
     ear = Ear()
     await ear.open()
     listener = asyncio.create_task(s.listen(ear))
-    log.info("job %s open", s.job.id)
+    log.info("job %s open client=%s", s.job.id, client)
     try:
         while True:
             msg = await ws.receive()

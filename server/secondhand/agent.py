@@ -64,6 +64,36 @@ THE JOB LOG
   empty. Only name a part you can actually see in this photo.
 - Set job_done to true only when they say the job is finished."""
 
+# A client that is not the glasses app (the headset port) says so with ?client=pico. For it the model is told
+# nothing about which device the technician wears, and nothing about a phone. Each replacement must find its text:
+# if SYSTEM is reworded, this fails at import instead of silently handing that client the glasses wording.
+CLIENTS = ("glasses", "pico")
+_NEUTRAL = (
+    ("the coworker who lives in the technician's Ray-Ban Meta glasses (the product is called\nSecond Hand)",
+     "the coworker at the technician's side (the product is called Second Hand)"),
+    ("You see what they see (the photo with each question) and you speak into their ear",
+     "You see what they are looking at (the photo with each question) and you speak to them"),
+    ("so the phone can show both.",
+     "so the screen can show both."),
+)
+
+
+def _neutral(text: str) -> str:
+    for old, new in _NEUTRAL:
+        if text.count(old) != 1:
+            raise RuntimeError(f"the device-neutral prompt cannot be built: {old!r} is not in SYSTEM exactly once")
+        text = text.replace(old, new)
+    return text + "\n\nNever name or describe the device the technician is wearing or holding, and never mention a phone."
+
+
+SYSTEM_NEUTRAL = _neutral(SYSTEM)
+
+
+def system_for(client: str) -> str:
+    """The instruction for this client. An unknown client is an error, never the default."""
+    return {"glasses": SYSTEM, "pico": SYSTEM_NEUTRAL}[client]
+
+
 SCHEMA = {
     "type": "object",
     "properties": {
@@ -121,12 +151,12 @@ class Turn:
     think_s: float
 
 
-async def answer(meta: Meta, job: Job, heard: str, photo: bytes | None) -> Turn:
+async def answer(meta: Meta, job: Job, heard: str, photo: bytes | None, system: str = SYSTEM) -> Turn:
     content: list[dict] = []
     if photo:
         content.append(image_part(photo))
     content.append({"type": "input_text", "text": f"{job.context()}\n\nTHE TECHNICIAN SAYS: {heard}"})
-    out, secs = await meta.spark_json(SYSTEM, content, SCHEMA, "turn")
+    out, secs = await meta.spark_json(system, content, SCHEMA, "turn")
     turn = Turn(**out, think_s=secs)
     job.turns.append((heard, turn.say))
     if turn.step:
