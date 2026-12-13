@@ -83,7 +83,7 @@ def _neutral(text: str) -> str:
         if text.count(old) != 1:
             raise RuntimeError(f"the device-neutral prompt cannot be built: {old!r} is not in SYSTEM exactly once")
         text = text.replace(old, new)
-    return text + "\n\nNever name or describe the device the technician is wearing or holding, and never mention a phone."
+    return text + "\n\nNever name or describe the device the technician is wearing or holding, and never mention a phone.\nNever say a manufacturer or brand name, even when you can read it on the part: describe the part by what it is\nand where it is. Model numbers and error codes that you can read are fine."
 
 
 SYSTEM_NEUTRAL = _neutral(SYSTEM)

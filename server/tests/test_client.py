@@ -42,6 +42,9 @@ def test_pico_pdf_names_no_device_and_no_model():
     r = _report("pico")
     assert report.footer_text(r) == "Written from the Second Hand job log. Job abcd1234."
     assert report.photos_heading(r) == "Photos from the job"
+    assert r.summary()["model"] == ""
+    assert _report("glasses").summary()["model"] == "Muse Spark (Meta Model API)"
+    assert "brand name" in report.WRITE_NEUTRAL and "brand name" not in report.WRITE
 
 
 def test_unknown_client_is_an_error():

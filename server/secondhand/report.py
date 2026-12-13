@@ -120,8 +120,10 @@ class Report:
         }
 
     def summary(self) -> dict:
-        """What the phone shows (the PDF has the same, plus the photos)."""
-        return {"id": self.id, **self.written, "minutes": self.minutes, "model": self.model,
+        """What the phone shows (the PDF has the same, plus the photos). The headset client is not told which model
+        wrote it: the key stays, empty, so its parser does not change."""
+        return {"id": self.id, **self.written, "minutes": self.minutes,
+                "model": "" if self.client == "pico" else self.model,
                 "seconds": round(self.seconds, 1), "invoice": self.invoice(),
                 "date": datetime.fromtimestamp(self.started, TZ).strftime("%Y-%m-%d %H:%M")}
 
@@ -142,11 +144,12 @@ def job_text(job, shots: list[Shot]) -> str:
     return "\n".join(lines)
 
 
-async def _chat(http: httpx.AsyncClient, base: str, key_header: dict, model: str, text: str, extra: dict) -> dict:
+async def _chat(http: httpx.AsyncClient, base: str, key_header: dict, model: str, text: str, extra: dict,
+                system: str = WRITE) -> dict:
     body = {
         "model": model,
         "max_tokens": 8000,  # reasoning counts against it; a smaller budget can return no content at all
-        "messages": [{"role": "system", "content": WRITE}, {"role": "user", "content": text}],
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": text}],
         "response_format": {"type": "json_schema", "json_schema": {"name": "report", "strict": True, "schema": SCHEMA}},
         **extra,
     }
@@ -164,20 +167,21 @@ async def write(http: httpx.AsyncClient, meta, job, shots: list[Shot], started: 
     """Write the report: Muse Spark Open first, Muse Spark if that fails."""
     shots = pick_shots(shots)
     text = job_text(job, shots)
+    system = WRITE_NEUTRAL if client == "pico" else WRITE
     t0 = time.perf_counter()
     key = setting("BASETEN_API_KEY")
     written, model = None, ""
     if key:
         try:
             written = await _chat(http, OPEN_API, {"Authorization": f"Api-Key {key}"}, OPEN_MODEL, text,
-                                  {"reasoning_effort": "low"})
+                                  {"reasoning_effort": "low"}, system)
             model = "Muse Spark Open (open weights, on Baseten)"
         except (httpx.HTTPError, ValueError, KeyError) as e:
             log.error("job %s: Muse Spark Open failed (%s); writing the report with Muse Spark", job.id, e)
     else:
         log.error("job %s: BASETEN_API_KEY is not set; writing the report with Muse Spark", job.id)
     if written is None:
-        written, _ = await meta.spark_json(WRITE, [{"type": "input_text", "text": text}], SCHEMA, "report", "low")
+        written, _ = await meta.spark_json(system, [{"type": "input_text", "text": text}], SCHEMA, "report", "low")
         model = "Muse Spark (Meta Model API)"
     return Report(id=job.id, written=written, started=started, finished=time.time(), model=model,
                   seconds=time.perf_counter() - t0, shots=shots, client=client)
@@ -236,6 +240,11 @@ class _Pdf(FPDF):
             self.set_x(self.l_margin)
             self.cell(5, 5.2, "•")
             self.multi_cell(0, 5.2, item, new_x="LMARGIN", new_y="NEXT")
+
+
+WRITE_NEUTRAL = WRITE + """
+- Never write a manufacturer or brand name, and never name the device the technician used. Model numbers and
+  error codes are fine."""
 
 
 def footer_text(report: Report) -> str:
